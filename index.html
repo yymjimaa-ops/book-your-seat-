@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="mn">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Ангийн суудал захиалга</title>
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            text-align: center;
+            background-color: #f0f2f5;
+            margin: 0;
+            padding: 15px;
+        }
+        h1 { color: #2c3e50; margin-bottom: 5px; font-size: 24px; }
+        .date-box {
+            background-color: #1976d2;
+            color: white;
+            display: inline-block;
+            padding: 8px 20px;
+            border-radius: 20px;
+            font-weight: bold;
+            margin-bottom: 20px;
+            font-size: 15px;
+        }
+        .board {
+            background-color: #2e7d32;
+            color: white;
+            padding: 12px;
+            max-width: 350px;
+            margin: 0 auto 30px auto;
+            border-radius: 6px;
+            font-weight: bold;
+            letter-spacing: 2px;
+        }
+        .classroom {
+            display: flex;
+            justify-content: center;
+            gap: 25px;
+            flex-wrap: wrap;
+        }
+        .column {
+            display: flex;
+            flex-direction: column;
+            gap: 15px;
+            background: #e4e6eb;
+            padding: 12px;
+            border-radius: 10px;
+        }
+        .column-title { font-weight: bold; color: #555; }
+        .desk {
+            display: flex;
+            gap: 8px;
+            background-color: #8d6e63;
+            padding: 8px;
+            border-radius: 8px;
+        }
+        .seat {
+            width: 75px;
+            height: 55px;
+            border-radius: 6px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            font-size: 12px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.2s;
+            padding: 4px;
+            word-break: break-word;
+            user-select: none;
+        }
+        .seat.available {
+            background-color: #ffffff;
+            color: #2e7d32;
+            border: 2px solid #4caf50;
+        }
+        .seat.available:hover { background-color: #e8f5e9; }
+        .seat.booked {
+            background-color: #ef5350;
+            color: white;
+            border: 2px solid #c62828;
+            cursor: not-allowed;
+        }
+        .seat.my-seat {
+            background-color: #ff9800;
+            border-color: #e65100;
+            color: white;
+        }
+        #status {
+            margin-top: 25px;
+            font-size: 15px;
+            font-weight: bold;
+            color: #333;
+        }
+    </style>
+</head>
+<body>
+
+    <h1>Ангийн суудал захиалга</h1>
+    <div class="date-box" id="dateDisplay">Ачааллаж байна...</div>
+    <div class="board">САМБАР</div>
+
+    <div class="classroom" id="classroom"></div>
+    <div id="status">Сервертэй холбогдож байна...</div>
+
+    <!-- Firebase SDK -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-app.js";
+        import { getDatabase, ref, onValue, runTransaction } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-database.js";
+        import { getAuth, signInAnonymously, onAuthStateChanged } from "https://www.gstatic.com/firebasejs/10.12.0/firebase-auth.js";
+
+        // 1. ЭНД ӨӨРИЙН FIREBASE CONFIG-ИЙГ ХУУЛЖ ТАВИНА УУ
+        const firebaseConfig = {
+            apiKey: "ТАНЫ_API_KEY",
+            authDomain: "ТАНЫ_PROJECT_ID.firebaseapp.com",
+            databaseURL: "https://ТАНЫ_PROJECT_ID-default-rtdb.firebaseio.com",
+            projectId: "ТАНЫ_PROJECT_ID",
+            storageBucket: "ТАНЫ_PROJECT_ID.appspot.com",
+            messagingSenderId: "ТАНЫ_SENDER_ID",
+            appId: "ТАНЫ_APP_ID"
+        };
+
+        const app = initializeApp(firebaseConfig);
+        const db = getDatabase(app);
+        const auth = getAuth(app);
+
+        const classroom = document.getElementById('classroom');
+        const statusDiv = document.getElementById('status');
+        const dateDisplay = document.getElementById('dateDisplay');
+
+        let currentUserId = null;
+        let currentDateStr = getTodayString();
+        let hasUserBookedToday = false;
+
+        // Өнөөдрийн огноог YYYY-MM-DD форматаар авах (Орон нутгийн цагаар)
+        function getTodayString() {
+            const now = new Date();
+            const year = now.getFullYear();
+            const month = String(now.getMonth() + 1).padStart(2, '0');
+            const day = String(now.getDate()).padStart(2, '0');
+            return `${year}-${month}-${day}`;
+        }
+
+        // Цаг болон огноог дэлгэц дээр шинэчлэх + 00:00 цагийг шалгах
+        function updateClock() {
+            const now = new Date();
+            const newDateStr = getTodayString();
+            dateDisplay.textContent = `Огноо: ${newDateStr} | Цаг: ${now.toLocaleTimeString('mn-MN')}`;
+
+            // Хэрэв 00:00 болж өдөр солигдвол хуудсыг автоматаар шинэчилнэ
+            if (newDateStr !== currentDateStr) {
+                location.reload();
+            }
+        }
+        setInterval(updateClock, 1000);
+        updateClock();
+
+        // Төхөөрөмжийг бүртгэх (Anonymous Auth)
+        signInAnonymously(auth).catch((error) => {
+            statusDiv.textContent = "Алдаа гарлаа: Firebase тохиргоогоо шалгана уу.";
+            console.error(error);
+        });
+
+        onAuthStateChanged(auth, (user) => {
+            if (user) {
+                currentUserId = user.uid;
+                listenToSeats();
+            }
+        });
+
+        // Ангийн суудлуудыг зурж, өгөгдлийн сантай холбох
+        function listenToSeats() {
+            const seatsRef = ref(db, `bookings/${currentDateStr}`);
+
+            onValue(seatsRef, (snapshot) => {
+                const data = snapshot.val() || {};
+                classroom.innerHTML = '';
+                hasUserBookedToday = false;
+
+                // Энэ төхөөрөмж өнөөдөр суудал захиалсан эсэхийг шалгах
+                Object.values(data).forEach(booking => {
+                    if (booking.uid === currentUserId) {
+                        hasUserBookedToday = true;
+                    }
+                });
+
+                statusDiv.textContent = hasUserBookedToday 
+                    ? "Та өнөөдрийн суудлаа захиалсан байна (Улбар шар өнгөтэй)." 
+                    : "Сул байгаа суудал дээр дарж нэрээ бичнэ үү.";
+
+                // 3 эгнээ, 4 ширээ, 2 суудал үүсгэх
+                for (let r = 1; r <= 3; r++) {
+                    const column = document.createElement('div');
+                    column.classList.add('column');
+                    column.innerHTML = `<div class="column-title">${r}-р эгнээ</div>`;
+
+                    for (let d = 1; d <= 4; d++) {
+                        const desk = document.createElement('div');
+                        desk.classList.add('desk');
+
+                        for (let s = 1; s <= 2; s++) {
+                            const seatId = `r${r}_d${d}_s${s}`;
+                            const side = s === 1 ? 'Зүүн' : 'Баруун';
+                            const booking = data[seatId];
+
+                            const seat = document.createElement('div');
+                            seat.classList.add('seat');
+
+                            if (booking) {
+                                seat.classList.add('booked');
+                                if (booking.uid === currentUserId) {
+                                    seat.classList.add('my-seat');
+                                }
+                                seat.textContent = booking.name;
+                                seat.onclick = () => alert(`Энэ суудлыг "${booking.name}" захиалсан байна.`);
+                            } else {
+                                seat.classList.add('available');
+                                seat.textContent = `${d}-р ширээ (${side})`;
+                                seat.onclick = () => bookSeat(seatId, r, d, side);
+                            }
+
+                            desk.appendChild(seat);
+                        }
+                        column.appendChild(desk);
+                    }
+                    classroom.appendChild(column);
+                }
+            });
+        }
+
+        // Суудал захиалах функц
+        function bookSeat(seatId, r, d, side) {
+            if (hasUserBookedToday) {
+                alert("Нэг төхөөрөмжөөс өдөрт зөвхөн 1 суудал захиалах боломжтой!");
+                return;
+            }
+
+            const studentName = prompt(`${r}-р эгнээ, ${d}-р ширээ (${side} тал)\nӨөрийн нэрийг бичнэ үү:`);
+            if (!studentName || studentName.trim() === "") return;
+
+            const specificSeatRef = ref(db, `bookings/${currentDateStr}/${seatId}`);
+
+            // Хоёр хүн яг нэг миллисекундэд зэрэг дарахаас сэргийлэх Transaction
+            runTransaction(specificSeatRef, (currentData) => {
+                if (currentData === null) {
+                    return {
+                        name: studentName.trim(),
+                        uid: currentUserId,
+                        timestamp: Date.now()
+                    };
+                } else {
+                    return; // Аль хэдийн өөр хүн авсан бол цуцална
+                }
+            }).then((result) => {
+                if (!result.committed) {
+                    alert("Уучлаарай, энэ суудлыг дөнгөж сая өөр хүүхэд захиалчихлаа!");
+                }
+            });
+        }
+    </script>
+</body>
+</html>
